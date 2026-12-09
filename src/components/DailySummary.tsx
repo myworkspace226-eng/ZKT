@@ -124,11 +124,15 @@ export const DailySummary: React.FC<DailySummaryProps> = ({
 
     const workerPerformanceList = activeWorkers.map((worker) => {
       const workerShift = shifts.find((s) => s.id === worker.shiftId) || defaultShift;
-      const workerPunches = punchesByWorker.get(worker.code) || [];
-
-      // Find in and out punches
-      const inPunch = workerPunches.find((r) => r.resolvedState === 'IN') || (workerPunches.length > 0 && !workerPunches[0].isDuplicateIgnored ? workerPunches[0] : undefined);
+      const workerPunches = (punchesByWorker.get(worker.code) || []).slice().sort((a, b) => {
+      const keyA = a.displayDate + 'T' + a.displayTime + ':00';
+      const keyB = b.displayDate + 'T' + b.displayTime + ':00';
+      return keyA.localeCompare(keyB);
+      });
+      // B14/B15 Fix: chronological order + never treat an OUT punch as IN
+      const inPunch = workerPunches.find((r) => r.resolvedState === 'IN');
       const outPunch = workerPunches.slice().reverse().find((r) => r.resolvedState === 'OUT' && r.id !== inPunch?.id);
+      const loneOut = !inPunch && outPunch ? outPunch : undefined;
 
       const hasPass = passWorkerCodes.has(worker.code);
       const passInfo = dayPasses.find((p) => p.workerCode === worker.code);
@@ -170,7 +174,25 @@ export const DailySummary: React.FC<DailySummaryProps> = ({
           hasPass,
           passNote: passInfo ? `${passInfo.type === 'temporary' ? 'تصريح مؤقت' : 'إذن خروج'} (${passInfo.exitTime} - ${passInfo.returnTime || 'نهاية اليوم'})` : '',
         };
-      } else {
+        } else if (loneOut) {
+        presentCount++;
+        if ((loneOut.earlyDepartureMinutes || 0) > 0) { earlyCount++; totalEarlyMinutes += loneOut.earlyDepartureMinutes || 0; }
+        if ((loneOut.overtimeHours || 0) > 0) { totalOvertimeHours += loneOut.overtimeHours || 0; }
+        return {
+        worker,
+        isPresent: true,
+        status: 'حاضر (تسوية حضور مطلوبة)',
+        inTime: '—',
+        outTime: loneOut.displayTime,
+        lateMinutes: 0,
+        earlyMinutes: loneOut.earlyDepartureMinutes || 0,
+        overtimeHours: loneOut.overtimeHours || 0,
+        workHours: 0,
+        hasPass,
+        passNote: passInfo ? (passInfo.type === 'temporary' ? 'تصريح مؤقت' : 'إذن خروج') + ' (' + passInfo.exitTime + ' - ' + (passInfo.returnTime || 'نهاية اليوم') + ')' : '',
+        };
+        } else {
+
         const workerLeave = leaves.find((l) =>
           Number(l.workerCode) === Number(worker.code) && (
             (l.startDate && l.endDate && selectedDate >= l.startDate && selectedDate <= l.endDate) ||

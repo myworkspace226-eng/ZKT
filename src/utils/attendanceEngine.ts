@@ -291,7 +291,7 @@ export function processSmartAttendanceLogs(
           punch.earlyDepartureReason = undefined;
           return;
         }
-        if (punch.isHROverride) return;
+        if (punch.isHROverride && typeof punch.earlyDepartureMinutes === 'number') return;
         let outMinutes = punchMinutes;
         const isOvernightOut =
           outMinutes < overnightCutoff * 60 ||
@@ -473,7 +473,8 @@ const pMinutes = parseHM(p.displayTime, 8, 0);
               first.isMissedPunch = false;
               const [sH, sM] = (options?.shiftStartTime || '08:00').split(':').map((v) => parseInt(v, 10) || 0);
               const shiftStartMinutes = sH * 60 + sM;
-              const diff = Math.max(0, fMinutes - shiftStartMinutes);
+              const graceMin = (workerShift?.generalGraceMinutes ?? 15) + (workerObj?.customGraceMinutes || 0);
+              const diff = Math.max(0, fMinutes - (shiftStartMinutes + graceMin));
               first.lateMinutes = diff;
               first.manualNote = first.manualNote || `اعتماد حضور متأخر (+${diff} د) من قِبل HR`;
             } else if (first.ambiguousResolution === 'temporary_pass' || first.ambiguousResolution === 'out_with_pass' || first.ambiguousResolution === 'final_out') {
@@ -510,6 +511,15 @@ const pMinutes = parseHM(p.displayTime, 8, 0);
               last.isAmbiguousSinglePunch = false;
               last.isMissedPunch = false;
               last.manualNote = last.manualNote || `تصريح مؤقت (عودة متوقعة: ${last.expectedReturnTime || '-'})`;
+              const expRetMin = last.expectedReturnTime ? parseHM(last.expectedReturnTime, 23, 59) : null;
+              const returnOverdue = isPastShiftEnd || (isToday && expRetMin !== null && nowTotalMinutes > expRetMin);
+              if (returnOverdue) {
+              last.isAmbiguousSinglePunch = true;
+              last.ambiguousResolution = 'pending';
+              last.isMissedPunch = true;
+              last.missedPunchType = 'AMBIGUOUS';
+              last.missedPunchReason = 'لم يعد من التصريح المؤقت حتى نهاية الوردية أو وقت العودة المتوقع - قرار HR مطلوب: انصراف نهائي / تصريح لباقي اليوم / تمديد التصريح';
+              }
             } else if (last.ambiguousResolution === 'out_with_pass') {
               last.resolvedState = 'OUT';
               last.isAmbiguousSinglePunch = false;
@@ -528,7 +538,8 @@ const pMinutes = parseHM(p.displayTime, 8, 0);
               last.isMissedPunch = false;
               const [sH, sM] = (options?.shiftStartTime || '08:00').split(':').map((v) => parseInt(v, 10) || 0);
               const shiftStartMinutes = sH * 60 + sM;
-              const diff = Math.max(0, lMinutes - shiftStartMinutes);
+              const graceMin = (workerShift?.generalGraceMinutes ?? 15) + (workerObj?.customGraceMinutes || 0);
+              const diff = Math.max(0, lMinutes - (shiftStartMinutes + graceMin));
               last.lateMinutes = diff;
               last.manualNote = last.manualNote || `اعتماد حضور متأخر (+${diff} د) من قِبل HR`;
             } else {
@@ -539,7 +550,17 @@ const pMinutes = parseHM(p.displayTime, 8, 0);
               last.missedPunchType = 'AMBIGUOUS';
               last.missedPunchReason = 'بصمة في نافذة الغموض (12:00-15:59) - تتطلب قرار HR';
             }
-          } else if (lMinutes >= 960 || lMinutes < overnightCutoff * 60) {
+            } else if ((lMinutes >= 960 || lMinutes < overnightCutoff * 60) && (last.isReturnFromPass || last.ambiguousResolution === 'late_in' || (last.isManual && last.resolvedState === 'IN'))) {
+            // B12 Fix: explicit IN signals (return from pass / HR late-in / manual IN) are NOT departures
+            last.resolvedState = 'IN';
+            last.isAmbiguousSinglePunch = false;
+            last.isMissedPunch = false;
+            last.isEarlyDeparture = false;
+            last.earlyDepartureMinutes = 0;
+            last.earlyDepartureReason = undefined;
+            last.isOvertime = false;
+            last.overtimeHours = 0;
+            } else if (lMinutes >= 960 || lMinutes < overnightCutoff * 60) {
             // Post-12 PM / Afternoon checkout window (16:00 onwards) or overnight after-midnight (00:00 - 05:59)
             last.resolvedState = 'OUT';
             last.isAmbiguousSinglePunch = false;
@@ -676,7 +697,7 @@ export function calculateDailyPerformance(
   if (checkIn.isHROverride && typeof checkIn.lateMinutes === 'number') {
     lateMinutes = checkIn.lateMinutes;
   } else if (inHours > graceThresholdDecimal) {
-    lateMinutes = Math.round((inHours - shiftStartDecimal) * 60);
+  lateMinutes = Math.round((inHours - graceThresholdDecimal) * 60);
   }
 
   // Work hours & Overtime
@@ -703,9 +724,11 @@ export function calculateDailyPerformance(
     const checkOutMinutesOfDay = checkOutDate.getHours() * 60 + checkOutDate.getMinutes();
     const scheduledEndMinutesOfDay = endH * 60 + endM;
     let minutesPastShiftEnd = checkOutMinutesOfDay - scheduledEndMinutesOfDay;
-    if (minutesPastShiftEnd < -720) {
-      // Overnight
-      minutesPastShiftEnd += 1440;
+    const isOvernightOut =
+    checkOutMinutesOfDay < 6 * 60 ||
+    (checkOut.workDate && checkOut.displayDate && checkOut.workDate !== checkOut.displayDate);
+    if (checkOutMinutesOfDay < scheduledEndMinutesOfDay && isOvernightOut) {
+    minutesPastShiftEnd += 1440;
     }
 
     workHours = Math.min(netHours, standardShiftHours);
@@ -721,7 +744,7 @@ export function calculateDailyPerformance(
     }
   } else {
     // Punched in but hasn't punched out yet
-    workHours = 8;
+    workHours = 0; // B6 Fix: no fabricated hours when checkout is missing
   }
 
   const isEarly = Boolean(checkOut?.isEarlyDeparture);

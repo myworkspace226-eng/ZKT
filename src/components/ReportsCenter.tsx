@@ -107,6 +107,11 @@ export const ReportsCenter: React.FC<ReportsCenterProps> = ({
       w.department.toLowerCase().includes(q)
     );
   }, [sortedWorkers, dossierSearch]);
+  useEffect(() => {
+if (filteredDossierWorkers.length > 0 && !filteredDossierWorkers.some((w) => w.code === dossierWorkerCode)) {
+setDossierWorkerCode(filteredDossierWorkers[0].code);
+}
+}, [filteredDossierWorkers, dossierWorkerCode]);
 
   // ADVANCED OVERTIME CONTROLS (HOURS & MINUTES ONLY - ZERO FINANCIAL VALUES)
   const [otViewMode, setOtViewMode] = useState<'summary' | 'detailed'>('summary');
@@ -207,6 +212,8 @@ export const ReportsCenter: React.FC<ReportsCenterProps> = ({
   }, [activeWorkers, presentWorkerCodes, recordsOnSelectedDay, shifts, selectedDay, otDepartureGrace]);
 
   const absentWorkersList = useMemo(() => {
+    const selectedDow = new Date(selectedDay + 'T12:00:00').getDay();
+    if (selectedDow === 5) return [];
     return activeWorkers
       .filter((w) => {
         const direct = presentWorkerCodes.has(Number(w.code));
@@ -542,7 +549,7 @@ export const ReportsCenter: React.FC<ReportsCenterProps> = ({
           const inMins = punchTime.getHours() * 60 + punchTime.getMinutes();
           const threshold = sH * 60 + sM + shift.generalGraceMinutes + (selectedDossierWorker.customGraceMinutes || 0);
           if (inMins > threshold) {
-            lateMins = inMins - (sH * 60 + sM);
+            lateMins = inMins - threshold;
             status = 'حاضر متأخر';
           } else {
             status = 'حاضر في الموعد';
@@ -629,6 +636,13 @@ export const ReportsCenter: React.FC<ReportsCenterProps> = ({
         status = 'غائب';
       }
 
+      const pendingPunch = dayPunches.find((p) => p.isAmbiguousSinglePunch || p.ambiguousResolution === 'pending');
+      if (pendingPunch) {
+      status = 'بانتظار قرار HR';
+      lateMins = 0;
+      otHours = 0;
+      notes = pendingPunch.missedPunchReason || 'بصمة تتطلب قرار HR قبل احتساب اليوم';
+      }
       const refPunch = checkInPunch || checkOutPunch;
       list.push({
         date: dateStr,
@@ -806,7 +820,8 @@ export const ReportsCenter: React.FC<ReportsCenterProps> = ({
           });
 
           const checkIn = punches.find((p) => p.resolvedState === 'IN') || punches[0];
-          const checkOut = punches.length > 1 ? punches[punches.length - 1] : undefined;
+          const outCandidates = punches.filter((p) => p.resolvedState === 'OUT');
+          const checkOut = outCandidates.length > 0 ? outCandidates[outCandidates.length - 1] : undefined;
 
           let dayOtHours = 0;
           let statusLabel = 'انصراف اعتيادي';
@@ -1425,7 +1440,9 @@ export const ReportsCenter: React.FC<ReportsCenterProps> = ({
             ) : (
               <div className="p-8 text-center text-xs text-slate-400">
                 {absentWorkersList.length === 0 
-                  ? 'لا يوجد غياب مسجل لهذا اليوم (حضور بنسبة 100%).' 
+                ? (new Date(selectedDay + 'T12:00:00').getDay() === 5
+                ? 'اليوم عطلة أسبوعية (جمعة) — لا يوجد غياب ولا حضور.'
+                : 'لا يوجد غياب مسجل لهذا اليوم (حضور بنسبة 100%).')
                   : 'لا توجد نتائج تطابق معايير البحث والفلترة المحددة.'}
               </div>
             )}

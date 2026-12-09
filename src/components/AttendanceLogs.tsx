@@ -138,7 +138,7 @@ export const AttendanceLogs: React.FC<AttendanceLogsProps> = ({
   const [editPunchType, setEditPunchType] = useState<PunchType>('FINGERPRINT');
   const [editDeviceId, setEditDeviceId] = useState<number>(0);
   const [editLateMinutes, setEditLateMinutes] = useState<number>(0);
-  const [editOvertimeHours, setEditOvertimeHours] = useState<number>(0);
+  const [editOvertimeHours, setEditOvertimeHours] = useState<string>('');
   const [editNote, setEditNote] = useState<string>('');
   const [selectedLinkedPassId, setSelectedLinkedPassId] = useState<string>('');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -560,29 +560,27 @@ export const AttendanceLogs: React.FC<AttendanceLogsProps> = ({
     setEditPunchType(rec.punchType || 'FINGERPRINT');
     setEditDeviceId(rec.deviceId);
     setEditLateMinutes(rec.lateMinutes || 0);
-    setEditOvertimeHours(rec.overtimeHours || 0);
+    setEditOvertimeHours(rec.overtimeHours !== undefined ? String(rec.overtimeHours) : '');
     setEditNote(rec.manualNote || '');
     setSelectedLinkedPassId(rec.linkedPermissionId || '');
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingRecord) return;
-    const worker = workerMap.get(editWorkerCode);
-    const device = devices.find((d) => d.id === editDeviceId);
-
-    const oldDesc = `${editingRecord.resolvedState === 'IN' ? 'حضور' : 'انصراف'} (${editingRecord.displayTime})`;
-    const newDesc = `${editState === 'IN' ? 'حضور' : 'انصراف'} (${editTime})`;
-    const isLinkedToPass = Boolean(selectedLinkedPassId);
-
-    const updatedRecord: AttendanceRecord = {
+      const handleSaveEdit = (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!editingRecord) return;
+      const worker = workerMap.get(editWorkerCode);
+      const device = devices.find((d) => d.id === editDeviceId);
+      const oldDesc = (editingRecord.resolvedState === 'IN' ? 'حضور' : 'انصراف') + ' (' + editingRecord.displayTime + ')';
+      const newDesc = (editState === 'IN' ? 'حضور' : 'انصراف') + ' (' + editTime + ')';
+      const isLinkedToPass = Boolean(selectedLinkedPassId);
+      const updatedRecord: AttendanceRecord = {
       ...editingRecord,
       workerCode: editWorkerCode,
       workerName: worker ? worker.name : editingRecord.workerName,
       department: worker ? worker.department : editingRecord.department,
       displayDate: editDate,
       displayTime: editTime,
-      timestamp: `${editDate}T${editTime}:00`,
+      timestamp: editDate + 'T' + editTime + ':00',
       rawState: editState,
       resolvedState: editState,
       punchType: editPunchType,
@@ -593,64 +591,61 @@ export const AttendanceLogs: React.FC<AttendanceLogsProps> = ({
       isMissedPunch: false,
       missingInPunch: false,
       isDuplicateIgnored: false,
+      isEarlyDeparture: isLinkedToPass ? false : undefined,
+      earlyDepartureMinutes: isLinkedToPass ? 0 : undefined,
+      earlyDepartureReason: undefined,
       linkedPermissionId: selectedLinkedPassId || undefined,
       lateMinutes: editState === 'IN' && editLateMinutes > 0 ? editLateMinutes : undefined,
-      overtimeHours: isLinkedToPass ? undefined : (editOvertimeHours > 0 ? editOvertimeHours : undefined),
-      isOvertime: isLinkedToPass ? false : editOvertimeHours > 0,
+      overtimeHours: isLinkedToPass ? undefined : (editOvertimeHours.trim() === '' ? undefined : Number(editOvertimeHours)),
+      isOvertime: isLinkedToPass ? false : Number(editOvertimeHours) > 0,
       ...(isLinkedToPass && editState === 'OUT'
-        ? {
-            isEarlyDeparture: false,
-            earlyDepartureMinutes: 0,
-            earlyDepartureReason: undefined,
-          }
-        : {}),
+      ? {
+      isEarlyDeparture: false,
+      earlyDepartureMinutes: 0,
+      earlyDepartureReason: undefined,
+      }
+      : {}),
       manualNote: isLinkedToPass
-        ? 'انصراف بتصريح معتمد'
-        : (editNote.trim() ? editNote.trim() : 'تم التعديل والاعتماد يدوياً (HR Override)'),
-    };
-
-    if (onUpdateRecord) {
+      ? 'انصراف بتصريح معتمد'
+      : (editNote.trim() ? editNote.trim() : 'تم التعديل والاعتماد يدوياً (HR Override)'),
+      };
+      if (onUpdateRecord) {
       onUpdateRecord(updatedRecord);
-    }
-
-    // Retroactive pass completion (Stage 4): complete linked gate pass with punch time
-    if (isLinkedToPass && onUpdateGatePass) {
+      }
+      if (isLinkedToPass && onUpdateGatePass) {
       const matchedPass = gatePasses.find((p) => p.id === selectedLinkedPassId);
       if (matchedPass) {
-        onUpdateGatePass({
-          ...matchedPass,
-          status: 'completed',
-          returnTime: matchedPass.type === 'rest_of_day'
-            ? matchedPass.returnTime
-            : (editTime ? editTime.slice(0, 5) : matchedPass.returnTime),
-        });
-      }
-    }
-
-    // Audit Log Entry (Point 7)
-    if (onAddAuditRecord) {
-      onAddAuditRecord({
-        id: `audit-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        displayTime: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
-        displayDate: getLocalToday(),
-        modifiedBy: 'مسؤول الموارد البشرية',
-        workerCode: editWorkerCode,
-        workerName: worker ? worker.name : editingRecord.workerName,
-        recordId: editingRecord.id,
-        recordDate: editDate,
-        recordTime: editTime,
-        actionType: 'MANUAL_EDIT',
-        oldValue: oldDesc,
-        newValue: isLinkedToPass ? `${newDesc} - انصراف بتصريح معتمد` : newDesc,
-        reason: isLinkedToPass
-          ? 'ربط حركة البصمة بتصريح معتمد وتعديلها يدوياً'
-          : (editNote.trim() || 'تعديل بيانات البصمة يدوياً'),
+      onUpdateGatePass({
+      ...matchedPass,
+      status: 'completed',
+      returnTime: matchedPass.type === 'rest_of_day'
+      ? matchedPass.returnTime
+      : (editTime ? editTime.slice(0, 5) : matchedPass.returnTime),
       });
-    }
-
-    setEditingRecord(null);
-  };
+      }
+      }
+      if (onAddAuditRecord) {
+      onAddAuditRecord({
+      id: 'audit-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      displayTime: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
+      displayDate: getLocalToday(),
+      modifiedBy: 'مسؤول الموارد البشرية',
+      workerCode: editWorkerCode,
+      workerName: worker ? worker.name : editingRecord.workerName,
+      recordId: editingRecord.id,
+      recordDate: editDate,
+      recordTime: editTime,
+      actionType: 'MANUAL_EDIT',
+      oldValue: oldDesc,
+      newValue: isLinkedToPass ? newDesc + ' -انصراف بتصريح معتمد' : newDesc,
+      reason: isLinkedToPass
+      ? 'ربط حركة البصمة بتصريح معتمد وتعديلها يدوياً'
+      : (editNote.trim() || 'تعديل بيانات البصمة يدوياً'),
+      });
+      }
+      setEditingRecord(null);
+      };
 
   const handleDeletePunch = (id: string) => {
     const target = records.find((r) => r.id === id);
@@ -1840,7 +1835,7 @@ export const AttendanceLogs: React.FC<AttendanceLogsProps> = ({
                     min="0"
                     step="0.5"
                     value={editOvertimeHours}
-                    onChange={(e) => setEditOvertimeHours(Number(e.target.value))}
+                    onChange={(e) => setEditOvertimeHours(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white font-mono"
                     placeholder="مثلاً: 1.5 أو 2"
                   />
